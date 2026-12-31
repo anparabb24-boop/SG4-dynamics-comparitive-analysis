@@ -1,0 +1,1 @@
+{"scenario":"baseline","Ts":0.001,"params":{"kp_pq":0.01,"ki_pq":0.1,"kp_c":1,"ki_c":100,"kp_PLL":0.25,"ki_PLL":2,"Lf":0.0042,"rf":0.5,"Lc":0.0006,"rc":0.425,"Cf":1.5E-5,"Rd":2.025,"wc":50.26,"wn":377,"wc_PLL":7853.98,"V_grid":83.3,"Lg":0,"rg":0,"use_limiter":true,"I_max":25,"power_ctrl":"pi"}}
