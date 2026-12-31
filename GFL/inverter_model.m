@@ -1,128 +1,115 @@
-function [dxdt, aux] = inverter_model(t, x, u, p) %#ok<INUSL>
+function dxdt = inverter_model(t, x, p, t_step, P_star_i, Q_star_i, P_star_f, Q_star_f)
 % -------------------------------------------------------------------------
-% 15th-order grid-tied inverter model (autonomous in x for a given u).
+% Defines the system of 15 non-linear differential equations for the
+% grid-tied inverter.
 %
-% Inputs
-%   t : time (unused, kept so the function works with ode45/ode15s)
-%   x : 15x1 state  [P Q vod_f phi_PLL delta phi_P phi_Q gamma_d gamma_q
-%                    i_ld i_lq i_od i_oq v_od v_oq]
-%   u : 7x1 input vector
-%         u(1) P_star     active power command            [W]
-%         u(2) Q_star     reactive power command          [Var]
-%         u(3) V_grid     grid voltage, L-N peak          [V]
-%         u(4) w_grid     grid angular frequency          [rad/s]
-%         u(5) phi_grid   grid phase-angle offset (jump)  [rad]
-%         u(6) i_ld_ext   d-axis current reference  (only if p.power_ctrl='ext')
-%         u(7) i_lq_ext   q-axis current reference  (only if p.power_ctrl='ext')
-%   p : parameter struct (see main.m)
+% This function is called by the ODE solver (e.g., ode45).
 %
-% Outputs
-%   dxdt : 15x1 state derivative
-%   aux  : struct with algebraic signals (w_PLL, sat, current refs, v_b)
+% Inputs:
+%   t       - current time
+%   x       - 15x1 state vector
+%   p       - struct containing system and controller parameters
+%   t_step  - time of the step change in power command
+%   ... P*/Q* values for the step change
 %
-% Because every external signal enters through u, the same function serves
-% for (a) event simulation, (b) numerical linearisation (A,B matrices),
-% (c) system-identification data generation and (d) an MPC plant.
+% Output:
+%   dxdt    - 15x1 vector of state derivatives
 % -------------------------------------------------------------------------
 
-% --- Unpack states ---
-P       = x(1);   Q       = x(2);
-vod_f   = x(3);   phi_PLL = x(4);   delta   = x(5);
-phi_P   = x(6);   phi_Q   = x(7);
-gamma_d = x(8);   gamma_q = x(9);
-i_ld    = x(10);  i_lq    = x(11);
-i_od    = x(12);  i_oq    = x(13);
-v_od    = x(14);  v_oq    = x(15);
+% --- Unpack the state vector ---
+P       = x(1);
+Q       = x(2);
+vod_f   = x(3);
+phi_PLL = x(4);
+delta   = x(5);
+phi_P   = x(6);
+phi_Q   = x(7);
+gamma_d = x(8);
+gamma_q = x(9);
+i_ld    = x(10);
+i_lq    = x(11);
+i_od    = x(12);
+i_oq    = x(13);
+v_od    = x(14);
+v_oq    = x(15);
 
-% --- Unpack inputs ---
-P_star = u(1);  Q_star = u(2);
-V_g    = u(3);  w_g    = u(4);  phi_g = u(5);
-
-% Total coupling impedance (inverter coupling inductor + optional grid impedance)
-Lc = p.Lc + p.Lg;
-rc = p.rc + p.rg;
-
-% --- PLL (Eq. 25) ---
-w_PLL = p.wn - p.kp_PLL*vod_f + p.ki_PLL*phi_PLL;
-
-% --- Power controller (Eq. 26-27) or external (MPC) current reference ---
-if strcmp(p.power_ctrl, 'pi')
-    i_lq_ref = p.ki_pq*phi_P + p.kp_pq*(P_star - P);
-    i_ld_ref = p.ki_pq*phi_Q + p.kp_pq*(Q_star - Q);
+% --- Power Commands (with step at t_step) ---
+if t < t_step
+    P_star = P_star_i;
+    Q_star = Q_star_i;
 else
-    i_ld_ref = u(6);
-    i_lq_ref = u(7);
+    P_star = P_star_f;
+    Q_star = Q_star_f;
 end
 
-% --- Current limiter (magnitude clamp) + anti-windup flag ---
-sat = false;
-if p.use_limiter
-    I_mag = hypot(i_ld_ref, i_lq_ref);
-    if I_mag > p.I_max
-        k = p.I_max / I_mag;
-        i_ld_ref = k*i_ld_ref;
-        i_lq_ref = k*i_lq_ref;
-        sat = true;
-    end
-end
+% --- Algebraic Equations from Controller Blocks ---
 
-% --- Current controller (Eq. 28-30), ideal VSI ---
-v_id = -w_PLL*p.Lf*i_lq + p.ki_c*gamma_d + p.kp_c*(i_ld_ref - i_ld);
-v_iq =  w_PLL*p.Lf*i_ld + p.ki_c*gamma_q + p.kp_c*(i_lq_ref - i_lq);
+% 1. PLL (Eq. 25)
+w_PLL = p.wn - p.kp_PLL * vod_f + p.ki_PLL * phi_PLL;
 
-% --- Grid voltage in the PLL (local d-q) frame ---
-% delta = angle of local frame w.r.t. the grid-synchronous global frame.
-% phi_g shifts the grid phase (phase-angle jump events).
-v_bd = V_g*sin(delta - phi_g);
-v_bq = V_g*cos(delta - phi_g);
+% 2. Power Controller (Eq. 26-27)
+% Note: The paper has a derivative term in the PI controller output,
+% which is non-standard. We implement the standard form which is
+% more common and results from the state definitions.
+% i_lq* = ki*phi_p + kp*(P* - P)
+% i_ld* = ki*phi_q + kp*(Q* - Q)
+i_lq_star = p.ki_pq * phi_P + p.kp_pq * (P_star - P);
+i_ld_star = p.ki_pq * phi_Q + p.kp_pq * (Q_star - Q);
 
-% --- State derivatives ---
+% 3. Current Controller (Eq. 28-30)
+% Same note as above for the standard PI implementation.
+v_id_star = -w_PLL * p.Lf * i_lq + p.ki_c * gamma_d + p.kp_c * (i_ld_star - i_ld);
+v_iq_star =  w_PLL * p.Lf * i_ld + p.ki_c * gamma_q + p.kp_c * (i_lq_star - i_lq);
+v_id = v_id_star; % Assuming ideal VSI
+v_iq = v_iq_star; % Assuming ideal VSI
+
+% 4. Grid Voltage (v_b)
+% The PLL aligns the q-axis with the grid voltage vector.
+% The transformation from global (D,Q) to local (d,q) is handled by delta.
+% Assuming grid is at angle 0 in global frame: v_bD=0, v_bQ=V_grid
+% Using Eq. 37 to transform to local frame:
+v_bd =  sin(delta) * p.V_grid;
+v_bq =  cos(delta) * p.V_grid;
+
+% --- State Derivatives (dx/dt) ---
 dxdt = zeros(15,1);
 
-% Average power (Eq. 20-21)
-dxdt(1) = -p.wc*P + 1.5*p.wc*(v_od*i_od + v_oq*i_oq);
-dxdt(2) = -p.wc*Q + 1.5*p.wc*(v_oq*i_od - v_od*i_oq);
+% Average Power Calculation (Eq. 20-21)
+dxdt(1) = -p.wc * P + 1.5 * p.wc * (v_od * i_od + v_oq * i_oq); % dP/dt
+dxdt(2) = -p.wc * Q + 1.5 * p.wc * (v_oq * i_od - v_od * i_oq); % dQ/dt
 
-% PLL (Eq. 22-24); the grid frequency is now an input
-dxdt(3) = p.wc_PLL*(v_od - vod_f);
-dxdt(4) = -vod_f;
-dxdt(5) = w_PLL - w_g;
+% PLL (Eq. 22-24)
+dxdt(3) = p.wc_PLL * v_od - p.wc_PLL * vod_f; % dvod_f/dt
+dxdt(4) = -vod_f;                            % dphi_PLL/dt
+dxdt(5) = w_PLL - p.wn;                      % ddelta/dt (relative to synchronous frame)
 
-% Power-controller integrators (frozen while limiter is active = anti-windup,
-% and frozen in external-reference mode)
-if strcmp(p.power_ctrl, 'pi') && ~sat
-    aw = 1;
-else
-    aw = 0;
-end
-dxdt(6) = aw*(P_star - P);
-dxdt(7) = aw*(Q_star - Q);
+% Power Controller Integrators (Eq. 26-27, rearranged)
+dxdt(6) = P_star - P; % dphi_P/dt
+dxdt(7) = Q_star - Q; % dphi_Q/dt
 
-% Current-controller integrators
-dxdt(8) = i_ld_ref - i_ld;
-dxdt(9) = i_lq_ref - i_lq;
+% Current Controller Integrators (Eq. 28, 30, rearranged)
+dxdt(8) = i_ld_star - i_ld; % dgamma_d/dt
+dxdt(9) = i_lq_star - i_lq; % dgamma_q/dt
 
-% LCL filter and coupling inductor (Eq. 31-35)
-di_ld_dt = (1/p.Lf)*(-p.rf*i_ld + v_id - v_od) + w_PLL*i_lq;
-di_lq_dt = (1/p.Lf)*(-p.rf*i_lq + v_iq - v_oq) - w_PLL*i_ld;
-di_od_dt = (1/Lc)*(-rc*i_od + v_od - v_bd) + w_PLL*i_oq;
-di_oq_dt = (1/Lc)*(-rc*i_oq + v_oq - v_bq) - w_PLL*i_od;
+% LCL Filter and Coupling Inductor (Eq. 31-35)
+% Note: The paper's capacitor equations (34, 35) include derivative terms
+% of currents (Rd*di/dt). This creates an algebraic loop. A more standard
+% and stable model moves the damping resistor in series with the capacitor.
+% For this implementation, we will follow the paper's equations directly,
+% but this can sometimes cause numerical stiffness.
+di_ld_dt = (1/p.Lf) * (-p.rf * i_ld + v_id - v_od) + w_PLL * i_lq;
+di_lq_dt = (1/p.Lf) * (-p.rf * i_lq + v_iq - v_oq) - w_PLL * i_ld;
 
-dxdt(10) = di_ld_dt;
-dxdt(11) = di_lq_dt;
-dxdt(12) = di_od_dt;
-dxdt(13) = di_oq_dt;
-dxdt(14) = (1/p.Cf)*(i_ld - i_od) + w_PLL*v_oq + p.Rd*(di_ld_dt - di_od_dt);
-dxdt(15) = (1/p.Cf)*(i_lq - i_oq) - w_PLL*v_od + p.Rd*(di_lq_dt - di_oq_dt);
+dxdt(10) = di_ld_dt; % di_ld/dt
+dxdt(11) = di_lq_dt; % di_lq/dt
+dxdt(12) = (1/p.Lc) * (-p.rc * i_od + v_od - v_bd) + w_PLL * i_oq; % di_od/dt
+dxdt(13) = (1/p.Lc) * (-p.rc * i_oq + v_oq - v_bq) - w_PLL * i_od; % di_oq/dt
 
-% --- Auxiliary (algebraic) signals ---
-if nargout > 1
-    aux.w_PLL    = w_PLL;
-    aux.sat      = sat;
-    aux.i_ld_ref = i_ld_ref;
-    aux.i_lq_ref = i_lq_ref;
-    aux.v_bd     = v_bd;
-    aux.v_bq     = v_bq;
-end
+di_od_dt = dxdt(12);
+di_oq_dt = dxdt(13);
+
+dxdt(14) = (1/p.Cf) * (i_ld - i_od) + w_PLL * v_oq + p.Rd * (di_ld_dt - di_od_dt); % dv_od/dt
+dxdt(15) = (1/p.Cf) * (i_lq - i_oq) - w_PLL * v_od + p.Rd * (di_lq_dt - di_oq_dt); % dv_oq/dt
 
 end
+
