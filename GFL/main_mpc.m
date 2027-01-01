@@ -36,7 +36,7 @@ p.power_ctrl  = 'pi';            % 'pi' = original controller, 'ext' = external 
 
 %% 2. Configuration
 cfg.scenario     = 'power_step';  % 'power_step' | 'voltage_sag' | 'freq_event' | 'phase_jump' | 'prbs'
-cfg.Ts           = 1e-3;           % output / sampling period [s]
+cfg.Ts           = 1e-4;           % output / sampling period [s]
 cfg.noise_rel    = 0;              % measurement noise std as fraction of signal std (for ID data)
 cfg.do_linearize = true;           % A,B,C,D + validation against the nonlinear response
 cfg.do_id        = false;          % n4sid identification (needs System Identification Toolbox)
